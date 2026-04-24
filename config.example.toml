@@ -111,7 +111,10 @@ minimax_model_name = "MiniMax-M2.7"
 # Visit https://platform.deepseek.com/api_keys to get your API key
 deepseek_api_key = ""
 deepseek_base_url = "https://api.deepseek.com"
+# Available models: deepseek-chat, deepseek-reasoner
 deepseek_model_name = "deepseek-chat"
+# Enable thinking mode for DeepSeek models (works with deepseek-chat v3 or deepseek-reasoner)
+deepseek_enable_thinking = false
 
 
 ########## ModelScope API Key
@@ -124,6 +127,14 @@ modelscope_model_name = "Qwen/Qwen3-32B"
 # Subtitle Provider, "edge" or "whisper"
 # If empty, the subtitle will not be generated
 subtitle_provider = "edge"
+
+# Video encoder codec, for GPU acceleration use "h264_nvenc" (NVIDIA H.264), "hevc_nvenc" (NVIDIA H.265), "h264_amf" (AMD), or "libx264" (CPU)
+# For NVIDIA GPU H.264: "h264_nvenc"
+# For NVIDIA GPU H.265: "hevc_nvenc"
+# For AMD GPU: "h264_amf" 
+# For CPU: "libx264" (default)
+# Run `ffmpeg -encoders | grep nvenc` to see available NVIDIA encoders
+video_codec = "libx264"
 
 #
 # ImageMagick

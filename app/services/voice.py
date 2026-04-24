@@ -2,6 +2,7 @@ import asyncio
 import math
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from datetime import datetime
 from typing import Union
 from xml.sax.saxutils import unescape
@@ -1230,15 +1231,26 @@ def azure_tts_v1(
             )
             sub_maker = edge_tts.SubMaker()
 
-            with open(voice_file, "wb") as file:
-                for chunk in communicate.stream_sync():
-                    chunk_type = chunk["type"]
-                    if chunk_type == "audio":
-                        file.write(chunk["data"])
-                    elif chunk_type in ["WordBoundary", "SentenceBoundary"]:
-                        # 直接把 7.x 返回的边界事件喂给新的 SubMaker，
-                        # 这样后续可以复用官方生成的字幕与时间轴。
-                        sub_maker.feed(chunk)
+            def _stream_tts():
+                with open(voice_file, "wb") as file:
+                    for chunk in communicate.stream_sync():
+                        chunk_type = chunk["type"]
+                        if chunk_type == "audio":
+                            file.write(chunk["data"])
+                        elif chunk_type in ["WordBoundary", "SentenceBoundary"]:
+                            # 直接把 7.x 返回的边界事件喂给新的 SubMaker，
+                            # 这样后续可以复用官方生成的字幕与时间轴。
+                            sub_maker.feed(chunk)
+
+            executor = ThreadPoolExecutor(max_workers=1)
+            future = executor.submit(_stream_tts)
+            try:
+                future.result(timeout=60)
+            except FuturesTimeoutError:
+                logger.error(f"TTS generation timed out after 60s, try: {i + 1}")
+                continue
+            finally:
+                executor.shutdown(wait=False)
 
             if not sub_maker.get_srt():
                 logger.warning("failed, sub_maker.get_srt() is empty")
@@ -1651,6 +1663,7 @@ def _match_script_line(script_lines: list[str], current_text: str, sub_index: in
     - 中文场景下词边界和脚本文本不完全一一对应的情况。
     """
     if len(script_lines) <= sub_index:
+        logger.debug(f"match failed: sub_index={sub_index} out of range, script_lines len={len(script_lines)}")
         return ""
 
     target_line = script_lines[sub_index]
@@ -1807,23 +1820,53 @@ def create_subtitle(sub_maker: SubMaker, text: str, subtitle_file: str):
     """
     text = _format_text(text)
     script_lines = utils.split_string_by_punctuations(text)
-    try:
-        if hasattr(sub_maker, "cues") and sub_maker.cues:
-            sub_items = _build_subtitle_items_from_edge_cues(sub_maker, script_lines)
-        else:
-            sub_items = _build_subtitle_items_from_legacy_submaker(
-                sub_maker, script_lines
-            )
+    logger.debug(f"script_lines count: {len(script_lines)}")
+    logger.debug(f"script_lines sample: {script_lines[:5]}")
+    if hasattr(sub_maker, "cues") and sub_maker.cues:
+        logger.debug(f"cues count: {len(sub_maker.cues)}")
+        logger.debug(f"cues sample: {sub_maker.cues[:3]}")
+    else:
+        logger.debug(f"legacy subs count: {len(getattr(sub_maker, 'subs', []))}")
+        logger.debug(f"legacy offsets count: {len(getattr(sub_maker, 'offset', []))}")
 
-        if len(sub_items) != len(script_lines):
-            logger.warning(
-                f"failed, sub_items len: {len(sub_items)}, script_lines len: {len(script_lines)}"
-            )
+    # 重试机制：如果匹配失败，尝试合并脚本行
+    for retry in range(2):
+        try:
+            if hasattr(sub_maker, "cues") and sub_maker.cues:
+                sub_items = _build_subtitle_items_from_edge_cues(sub_maker, script_lines)
+            else:
+                sub_items = _build_subtitle_items_from_legacy_submaker(
+                    sub_maker, script_lines
+                )
+
+            if len(sub_items) == len(script_lines):
+                # 匹配成功
+                _write_subtitle_items(sub_items, subtitle_file)
+                return
+            else:
+                logger.warning(
+                    f"match failed, sub_items len: {len(sub_items)}, script_lines len: {len(script_lines)}"
+                )
+                if retry == 0:
+                    # 第一次重试：合并相邻的脚本行（每两行合并）
+                    new_script_lines = []
+                    i = 0
+                    while i < len(script_lines):
+                        if i + 1 < len(script_lines):
+                            new_script_lines.append(script_lines[i] + script_lines[i + 1])
+                            i += 2
+                        else:
+                            new_script_lines.append(script_lines[i])
+                            i += 1
+                    script_lines = new_script_lines
+                    logger.debug(f"retry with merged script_lines count: {len(script_lines)}")
+                    continue
+                else:
+                    # 第二次重试也失败，放弃
+                    return
+        except Exception as e:
+            logger.error(f"failed, error: {str(e)}")
             return
-
-        _write_subtitle_items(sub_items, subtitle_file)
-    except Exception as e:
-        logger.error(f"failed, error: {str(e)}")
 
 
 def _get_audio_duration_from_submaker(sub_maker: SubMaker):

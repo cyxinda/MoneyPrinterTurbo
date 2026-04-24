@@ -38,7 +38,10 @@ def generate_terms(task_id, params, video_script):
     video_terms = params.video_terms
     if not video_terms:
         video_terms = llm.generate_terms(
-            video_subject=params.video_subject, video_script=video_script, amount=5
+            video_subject=params.video_subject,
+            video_script=video_script,
+            amount=5,
+            language=params.video_language,
         )
     else:
         if isinstance(video_terms, str):
@@ -147,6 +150,13 @@ def generate_subtitle(task_id, params, video_script, sub_maker, audio_file):
         if not os.path.exists(subtitle_path):
             subtitle_fallback = True
             logger.warning("subtitle file not found, fallback to whisper")
+            # 检查 whisper 模型是否存在，如果不存在则跳过回退
+            model_size = config.whisper.get("model_size", "large-v3")
+            model_path = f"{utils.root_dir()}/models/whisper-{model_size}"
+            model_bin_file = f"{model_path}/model.bin"
+            if not os.path.isdir(model_path) or not os.path.isfile(model_bin_file):
+                logger.warning("whisper model not found, skip fallback")
+                subtitle_fallback = False
 
     if subtitle_provider == "whisper" or subtitle_fallback:
         subtitle.create(audio_file=audio_file, subtitle_file=subtitle_path)
@@ -174,6 +184,60 @@ def get_video_materials(task_id, params, video_terms, audio_duration):
             )
             return None
         return [material_info.url for material_info in materials]
+
+    elif params.video_source == "local_dir":
+        logger.info("\n\n## searching videos from local library")
+        valid_video_items = []
+        valid_video_urls = []
+        found_duration = 0.0
+
+        word_segmentation = getattr(params, 'local_dir_word_segmentation', True)
+        for search_term in video_terms:
+            video_items = material.search_videos_local_dir(
+                search_term=search_term,
+                minimum_duration=params.video_clip_duration,
+                video_aspect=params.video_aspect,
+                word_segmentation=word_segmentation,
+            )
+            for item in video_items:
+                if item.url not in valid_video_urls:
+                    valid_video_items.append(item)
+                    valid_video_urls.append(item.url)
+                    found_duration += item.duration
+
+        logger.info(
+            f"found total videos: {len(valid_video_items)}, "
+            f"required duration: {audio_duration * params.video_count} seconds, "
+            f"found duration: {found_duration} seconds"
+        )
+
+        if params.video_concat_mode == VideoConcatMode.random:
+            import random
+            random.shuffle(valid_video_items)
+
+        video_paths = []
+        total_duration = 0.0
+        for item in valid_video_items:
+            video_paths.append(item.url)
+            seconds = min(params.video_clip_duration, item.duration)
+            total_duration += seconds
+            if total_duration > audio_duration * params.video_count:
+                logger.info(
+                    f"total duration of collected videos: {total_duration} seconds, skip collecting more"
+                )
+                break
+
+        if not video_paths:
+            sm.state.update_task(task_id, state=const.TASK_STATE_FAILED)
+            logger.error(
+                "no videos matched in local library. check the local_video_library_dir config "
+                "and ensure filenames match the search terms."
+            )
+            return None
+
+        logger.success(f"collected {len(video_paths)} videos from local library")
+        return video_paths
+
     else:
         logger.info(f"\n\n## downloading videos from {params.video_source}")
         downloaded_videos = material.download_videos(

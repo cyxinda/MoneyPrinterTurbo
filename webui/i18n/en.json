@@ -117,6 +117,11 @@
     "Pixabay API Key added successfully": "Pixabay API Key added successfully",
     "Select Pixabay API Key to delete": "Select Pixabay API Key to delete",
     "Delete Selected Pixabay API Key": "Delete Selected Pixabay API Key",
-    "Pixabay API Key deleted successfully": "Pixabay API Key deleted successfully"
+    "Pixabay API Key deleted successfully": "Pixabay API Key deleted successfully",
+    "Local Library": "Local Library",
+    "Local Video Library Directory": "Local Video Library Directory",
+    "The system will recursively search all videos in this directory and match filenames against search terms": "The system will recursively search all videos in this directory and match filenames against search terms",
+    "Enable Word Segmentation": "Enable Word Segmentation",
+    "When disabled, each keyword will be independently fuzzy-matched against filenames without word segmentation": "When disabled, keywords will be independently fuzzy-matched against filenames without word segmentation"
   }
 }

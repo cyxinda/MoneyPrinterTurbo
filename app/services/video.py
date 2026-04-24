@@ -30,9 +30,19 @@ from app.models.schema import (
 )
 from app.services.utils import video_effects
 from app.utils import utils
+from app.config import config
+
 
 class SubClippedVideoClip:
-    def __init__(self, file_path, start_time=None, end_time=None, width=None, height=None, duration=None):
+    def __init__(
+        self,
+        file_path,
+        start_time=None,
+        end_time=None,
+        width=None,
+        height=None,
+        duration=None,
+    ):
         self.file_path = file_path
         self.start_time = start_time
         self.end_time = end_time
@@ -51,8 +61,35 @@ audio_codec = "aac"
 # Docker 里的 ffmpeg/AAC 组合在默认配置下更容易出现音频质量波动，
 # 这里显式抬高音频码率，避免成片阶段因为默认值过低而引入明显失真。
 audio_bitrate = "192k"
-video_codec = "libx264"
+ffmpeg_path = "/usr/bin/ffmpeg"
+if os.path.isfile(ffmpeg_path):
+    os.environ["IMAGEIO_FFMPEG_EXE"] = ffmpeg_path
 fps = 30
+
+
+def _reload_config():
+    config._cfg = config.load_config()
+    config.app = config._cfg.get("app", {})
+
+
+def get_video_codec():
+    _reload_config()
+    return config.app.get("video_codec", "libx264")
+
+
+def get_encoder_params():
+    """Return ffmpeg parameters for the current video codec"""
+    codec = get_video_codec()
+    if codec == "h264_nvenc":
+        return ["-preset", "slow", "-profile:v", "high"]
+    elif codec == "hevc_nvenc":
+        return ["-preset", "slow", "-profile:v", "main"]
+    elif codec == "h264_amf":
+        return ["-quality", "quality", "-profile:v", "high", "-rc", "cbr"]
+    elif codec == "libx264":
+        return ["-preset", "medium", "-profile:v", "high", "-level", "4.2"]
+    else:
+        return []
 
 
 def get_ffmpeg_binary():
@@ -74,23 +111,31 @@ def concat_video_clips_with_ffmpeg(
             absolute_path = os.path.abspath(clip_file)
             fp.write(f"file '{_escape_ffmpeg_concat_path(absolute_path)}'\n")
 
-    command = [
-        get_ffmpeg_binary(),
-        "-y",
-        "-f",
-        "concat",
-        "-safe",
-        "0",
-        "-i",
-        concat_list_file,
-        "-c:v",
-        video_codec,
-        "-threads",
-        str(threads or 2),
-        "-pix_fmt",
-        "yuv420p",
-        output_file,
-    ]
+    # Build encoder-specific parameters
+    encoder_params = get_encoder_params()
+
+    command = (
+        [
+            get_ffmpeg_binary(),
+            "-y",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+            concat_list_file,
+            "-c:v",
+            get_video_codec(),
+        ]
+        + encoder_params
+        + [
+            "-threads",
+            str(threads or 2),
+            "-pix_fmt",
+            "yuv420p",
+            output_file,
+        ]
+    )
 
     try:
         # 使用 ffmpeg 只做一次串联与编码，避免 MoviePy 逐段合并时反复重编码，
@@ -135,42 +180,44 @@ def _open_image_clip_with_fallback(image_path: str):
         sanitized_path = _sanitize_image_file(image_path)
         return ImageClip(sanitized_path), sanitized_path
 
+
 def close_clip(clip):
     if clip is None:
         return
-        
+
     try:
         # close main resources
-        if hasattr(clip, 'reader') and clip.reader is not None:
+        if hasattr(clip, "reader") and clip.reader is not None:
             clip.reader.close()
-            
+
         # close audio resources
-        if hasattr(clip, 'audio') and clip.audio is not None:
-            if hasattr(clip.audio, 'reader') and clip.audio.reader is not None:
+        if hasattr(clip, "audio") and clip.audio is not None:
+            if hasattr(clip.audio, "reader") and clip.audio.reader is not None:
                 clip.audio.reader.close()
             del clip.audio
-            
+
         # close mask resources
-        if hasattr(clip, 'mask') and clip.mask is not None:
-            if hasattr(clip.mask, 'reader') and clip.mask.reader is not None:
+        if hasattr(clip, "mask") and clip.mask is not None:
+            if hasattr(clip.mask, "reader") and clip.mask.reader is not None:
                 clip.mask.reader.close()
             del clip.mask
-            
+
         # handle child clips in composite clips
-        if hasattr(clip, 'clips') and clip.clips:
+        if hasattr(clip, "clips") and clip.clips:
             for child_clip in clip.clips:
                 if child_clip is not clip:  # avoid possible circular references
                     close_clip(child_clip)
-            
+
         # clear clip list
-        if hasattr(clip, 'clips'):
+        if hasattr(clip, "clips"):
             clip.clips = []
-            
+
     except Exception as e:
         logger.error(f"failed to close clip: {str(e)}")
-    
+
     del clip
     gc.collect()
+
 
 def delete_files(files: List[str] | str):
     if isinstance(files, str):
@@ -181,6 +228,7 @@ def delete_files(files: List[str] | str):
             os.remove(file)
         except Exception as e:
             logger.debug(f"failed to delete file {file}: {str(e)}")
+
 
 def get_bgm_file(bgm_type: str = "random", bgm_file: str = ""):
     if not bgm_type:
@@ -232,7 +280,7 @@ def combine_videos(
         clip_duration = clip.duration
         clip_w, clip_h = clip.size
         close_clip(clip)
-        
+
         start_time = 0
 
         while start_time < clip_duration:
@@ -259,26 +307,32 @@ def combine_videos(
     # random subclipped_items order
     if video_concat_mode.value == VideoConcatMode.random.value:
         random.shuffle(subclipped_items)
-        
+
     logger.debug(f"total subclipped items: {len(subclipped_items)}")
-    
+
     # Add downloaded clips over and over until the duration of the audio (max_duration) has been reached
     for i, subclipped_item in enumerate(subclipped_items):
         if video_duration > audio_duration:
             break
-        
-        logger.debug(f"processing clip {i+1}: {subclipped_item.width}x{subclipped_item.height}, current duration: {video_duration:.2f}s, remaining: {audio_duration - video_duration:.2f}s")
-        
+
+        logger.debug(
+            f"processing clip {i + 1}: {subclipped_item.width}x{subclipped_item.height}, current duration: {video_duration:.2f}s, remaining: {audio_duration - video_duration:.2f}s"
+        )
+
         try:
-            clip = VideoFileClip(subclipped_item.file_path).subclipped(subclipped_item.start_time, subclipped_item.end_time)
+            clip = VideoFileClip(subclipped_item.file_path).subclipped(
+                subclipped_item.start_time, subclipped_item.end_time
+            )
             clip_duration = clip.duration
             # Not all videos are same size, so we need to resize them
             clip_w, clip_h = clip.size
             if clip_w != video_width or clip_h != video_height:
                 clip_ratio = clip.w / clip.h
                 video_ratio = video_width / video_height
-                logger.debug(f"resizing clip, source: {clip_w}x{clip_h}, ratio: {clip_ratio:.2f}, target: {video_width}x{video_height}, ratio: {video_ratio:.2f}")
-                
+                logger.debug(
+                    f"resizing clip, source: {clip_w}x{clip_h}, ratio: {clip_ratio:.2f}, target: {video_width}x{video_height}, ratio: {video_ratio:.2f}"
+                )
+
                 if clip_ratio == video_ratio:
                     clip = clip.resized(new_size=(video_width, video_height))
                 else:
@@ -290,10 +344,14 @@ def combine_videos(
                     new_width = int(clip_w * scale_factor)
                     new_height = int(clip_h * scale_factor)
 
-                    background = ColorClip(size=(video_width, video_height), color=(0, 0, 0)).with_duration(clip_duration)
-                    clip_resized = clip.resized(new_size=(new_width, new_height)).with_position("center")
+                    background = ColorClip(
+                        size=(video_width, video_height), color=(0, 0, 0)
+                    ).with_duration(clip_duration)
+                    clip_resized = clip.resized(
+                        new_size=(new_width, new_height)
+                    ).with_position("center")
                     clip = CompositeVideoClip([background, clip_resized])
-                    
+
             shuffle_side = random.choice(["left", "right", "top", "bottom"])
             if transition_value in (None, VideoTransitionMode.none.value):
                 clip = clip
@@ -317,38 +375,60 @@ def combine_videos(
 
             if clip.duration > max_clip_duration:
                 clip = clip.subclipped(0, max_clip_duration)
-                
+
             # wirte clip to temp file
-            clip_file = f"{output_dir}/temp-clip-{i+1}.mp4"
-            clip.write_videofile(clip_file, logger=None, fps=fps, codec=video_codec)
+            clip_file = f"{output_dir}/temp-clip-{i + 1}.mp4"
+            clip.write_videofile(
+                clip_file,
+                logger=None,
+                fps=fps,
+                codec=get_video_codec(),
+                ffmpeg_params=get_encoder_params(),
+            )
 
             # Store clip duration before closing
             clip_duration_saved = clip.duration
             close_clip(clip)
 
-            processed_clips.append(SubClippedVideoClip(file_path=clip_file, duration=clip_duration_saved, width=clip_w, height=clip_h))
+            processed_clips.append(
+                SubClippedVideoClip(
+                    file_path=clip_file,
+                    duration=clip_duration_saved,
+                    width=clip_w,
+                    height=clip_h,
+                )
+            )
             video_duration += clip_duration_saved
-            
+
         except Exception as e:
-            logger.error(f"failed to process clip: {str(e)}")
-    
+            logger.error(f"failed to process clip {i + 1}: {str(e)}")
+            logger.error(
+                f"clip info: file={subclipped_item.file_path}, start={subclipped_item.start_time}, end={subclipped_item.end_time}, width={subclipped_item.width}, height={subclipped_item.height}"
+            )
+
     # loop processed clips until the video duration matches or exceeds the audio duration.
     if video_duration < audio_duration:
-        logger.warning(f"video duration ({video_duration:.2f}s) is shorter than audio duration ({audio_duration:.2f}s), looping clips to match audio length.")
+        logger.warning(
+            f"video duration ({video_duration:.2f}s) is shorter than audio duration ({audio_duration:.2f}s), looping clips to match audio length."
+        )
         base_clips = processed_clips.copy()
         for clip in itertools.cycle(base_clips):
             if video_duration >= audio_duration:
                 break
             processed_clips.append(clip)
             video_duration += clip.duration
-        logger.info(f"video duration: {video_duration:.2f}s, audio duration: {audio_duration:.2f}s, looped {len(processed_clips)-len(base_clips)} clips")
-     
+        logger.info(
+            f"video duration: {video_duration:.2f}s, audio duration: {audio_duration:.2f}s, looped {len(processed_clips) - len(base_clips)} clips"
+        )
+
     # merge video clips progressively, avoid loading all videos at once to avoid memory overflow
     logger.info("starting clip merging process")
     if not processed_clips:
-        logger.warning("no clips available for merging")
-        return combined_video_path
-    
+        logger.error("no clips available for merging")
+        raise RuntimeError(
+            "No video clips available for merging. All clip processing may have failed."
+        )
+
     # if there is only one clip, use it directly
     if len(processed_clips) == 1:
         logger.info("using single clip directly")
@@ -365,11 +445,26 @@ def combine_videos(
         threads=threads,
         output_dir=output_dir,
     )
-    
+
     # clean temp files
     delete_files(clip_files)
-            
-    logger.info("video combining completed")
+
+    # Verify output file exists and has reasonable size
+    if not os.path.exists(combined_video_path):
+        logger.error(f"combined video file not created: {combined_video_path}")
+        raise RuntimeError(f"Failed to create combined video file")
+
+    file_size = os.path.getsize(combined_video_path)
+    if file_size < 1024:  # Less than 1KB is likely invalid
+        logger.error(
+            f"combined video file too small ({file_size} bytes), likely corrupted"
+        )
+        os.remove(combined_video_path)
+        raise RuntimeError(
+            f"Combined video file is corrupted (size: {file_size} bytes)"
+        )
+
+    logger.info(f"video combining completed, file size: {file_size} bytes")
     return combined_video_path
 
 
@@ -520,6 +615,18 @@ def generate_video(
             _clip = _clip.with_position(("center", "center"))
         return _clip
 
+    # Verify input video file exists and is valid
+    if not os.path.exists(video_path):
+        logger.error(f"input video file not found: {video_path}")
+        raise FileNotFoundError(f"Input video file not found: {video_path}")
+
+    file_size = os.path.getsize(video_path)
+    if file_size < 1024:  # Less than 1KB is likely invalid
+        logger.error(
+            f"input video file too small ({file_size} bytes), likely corrupted: {video_path}"
+        )
+        raise ValueError(f"Input video file is corrupted (size: {file_size} bytes)")
+
     video_clip = VideoFileClip(video_path).without_audio()
     audio_clip = AudioFileClip(audio_path).with_effects(
         [afx.MultiplyVolume(params.voice_volume)]
@@ -562,6 +669,7 @@ def generate_video(
     output_audio_fps = int(getattr(audio_clip, "fps", 0) or 44100)
     video_clip.write_videofile(
         output_file,
+        codec=get_video_codec(),
         audio_codec=audio_codec,
         audio_fps=output_audio_fps,
         audio_bitrate=audio_bitrate,
@@ -569,6 +677,7 @@ def generate_video(
         threads=params.n_threads or 2,
         logger=None,
         fps=fps,
+        ffmpeg_params=get_encoder_params(),
     )
     video_clip.close()
     del video_clip
@@ -591,13 +700,17 @@ def preprocess_video(materials: List[MaterialInfo], clip_duration=4):
         try:
             # 图片素材直接按图片方式读取，避免先走 VideoFileClip 误判后触发不稳定的回退分支。
             if ext in const.FILE_TYPE_IMAGES:
-                clip, material_source_path = _open_image_clip_with_fallback(material.url)
+                clip, material_source_path = _open_image_clip_with_fallback(
+                    material.url
+                )
             else:
                 clip = VideoFileClip(material.url)
         except Exception:
             # 非标准扩展名或探测失败时再回退到图片模式，兼容历史上直接传本地图片路径的情况。
             try:
-                clip, material_source_path = _open_image_clip_with_fallback(material.url)
+                clip, material_source_path = _open_image_clip_with_fallback(
+                    material.url
+                )
             except Exception as exc:
                 logger.warning(
                     f"skip unreadable local material: {material.url}, error: {str(exc)}"
@@ -607,7 +720,9 @@ def preprocess_video(materials: List[MaterialInfo], clip_duration=4):
             width = clip.size[0]
             height = clip.size[1]
             if width < 480 or height < 480:
-                logger.warning(f"low resolution material: {width}x{height}, minimum 480x480 required")
+                logger.warning(
+                    f"low resolution material: {width}x{height}, minimum 480x480 required"
+                )
                 # 探测到低分辨率素材后立即关闭资源，并且不要把该素材返回给后续流程。
                 close_clip(clip)
                 continue
@@ -637,7 +752,13 @@ def preprocess_video(materials: List[MaterialInfo], clip_duration=4):
 
                 # Output the video to a file.
                 video_file = f"{material_source_path}.mp4"
-                final_clip.write_videofile(video_file, fps=30, logger=None)
+                final_clip.write_videofile(
+                    video_file,
+                    fps=30,
+                    logger=None,
+                    codec=get_video_codec(),
+                    ffmpeg_params=get_encoder_params(),
+                )
                 close_clip(clip)
                 close_clip(final_clip)
                 material.url = video_file

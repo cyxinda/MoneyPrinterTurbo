@@ -84,6 +84,8 @@ class VideoParams(BaseModel):
         None  # Materials used to generate the video
     )
     
+    local_dir_word_segmentation: Optional[bool] = True  # Use jieba word segmentation for local_dir filename matching
+    
     custom_audio_file: Optional[str] = None  # Custom audio file path, will ignore video_script and disable subtitle
     video_language: Optional[str] = ""  # auto detect
 

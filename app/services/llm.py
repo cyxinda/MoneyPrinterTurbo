@@ -58,6 +58,7 @@ def _generate_response(prompt: str) -> str:
         content = ""
         llm_provider = config.app.get("llm_provider", "openai")
         logger.info(f"llm provider: {llm_provider}")
+        extra_body = None  # For providers that need extra parameters like DeepSeek thinking
         if llm_provider == "g4f":
             model_name = config.app.get("g4f_model_name", "")
             if not model_name:
@@ -128,6 +129,10 @@ def _generate_response(prompt: str) -> str:
                 base_url = config.app.get("deepseek_base_url")
                 if not base_url:
                     base_url = "https://api.deepseek.com"
+                enable_thinking = config.app.get("deepseek_enable_thinking", False)
+                logger.info(f"DeepSeek thinking mode enabled: {enable_thinking}")
+                if enable_thinking:
+                    extra_body = {"enable_thinking": True}
             elif llm_provider == "modelscope":
                 api_key = config.app.get("modelscope_api_key")
                 model_name = config.app.get("modelscope_model_name")
@@ -362,9 +367,16 @@ def _generate_response(prompt: str) -> str:
                     base_url=base_url,
                 )
 
-            response = client.chat.completions.create(
-                model=model_name, messages=[{"role": "user", "content": prompt}]
-            )
+            # Prepare API call parameters
+            api_params = {
+                "model": model_name,
+                "messages": [{"role": "user", "content": prompt}]
+            }
+            # Add extra_body if specified (e.g., for DeepSeek thinking mode)
+            if extra_body:
+                api_params["extra_body"] = extra_body
+            
+            response = client.chat.completions.create(**api_params)
             if response:
                 if isinstance(response, ChatCompletion):
                     return _extract_chat_completion_text(response, llm_provider)
@@ -457,22 +469,34 @@ Generate a script for a video, depending on the subject of the video.
     return final_script.strip()
 
 
-def generate_terms(video_subject: str, video_script: str, amount: int = 5) -> List[str]:
+def generate_terms(video_subject: str, video_script: str, amount: int = 5, language: str = "") -> List[str]:
+    prompt_lang_section = ""
+    if language and language.lower() not in ("", "en", "english"):
+        lang_label = {"zh": "Chinese", "ja": "Japanese", "ko": "Korean", "fr": "French", "de": "German", "es": "Spanish"}.get(language[:2].lower(), language)
+        prompt_lang_section = f"""
+5. generate {amount} search terms in English AND {amount} search terms in {lang_label} (total {amount * 2} terms), alternating between English and {lang_label}.
+6. reply with english search terms only for the english ones, and {lang_label} search terms for the {lang_label} ones.
+"""
+        amount_total = amount * 2
+        example_terms = f'"english term 1", "{lang_label} term 1", "english term 2", "{lang_label} term 2"'
+    else:
+        amount_total = amount
+        example_terms = '"search term 1", "search term 2", "search term 3", "search term 4", "search term 5"'
+
     prompt = f"""
 # Role: Video Search Terms Generator
 
 ## Goals:
-Generate {amount} search terms for stock videos, depending on the subject of a video.
+Generate {amount_total} search terms for stock videos, depending on the subject of a video.
 
 ## Constrains:
 1. the search terms are to be returned as a json-array of strings.
 2. each search term should consist of 1-3 words, always add the main subject of the video.
 3. you must only return the json-array of strings. you must not return anything else. you must not return the script.
 4. the search terms must be related to the subject of the video.
-5. reply with english search terms only.
-
+{prompt_lang_section}
 ## Output Example:
-["search term 1", "search term 2", "search term 3","search term 4","search term 5"]
+[{example_terms}]
 
 ## Context:
 ### Video Subject
@@ -480,8 +504,6 @@ Generate {amount} search terms for stock videos, depending on the subject of a v
 
 ### Video Script
 {video_script}
-
-Please note that you must use English for generating video search terms; Chinese is not accepted.
 """.strip()
 
     logger.info(f"subject: {video_subject}")

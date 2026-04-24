@@ -375,7 +375,8 @@ if not config.app.get("hide_config", False):
                             ##### DeepSeek 配置说明
                             - **API Key**: [点击到官网申请](https://platform.deepseek.com/api_keys)
                             - **Base Url**: 固定为 https://api.deepseek.com
-                            - **Model Name**: 固定为 deepseek-chat
+                            - **Model Name**: 可用模型: deepseek-chat, deepseek-reasoner (思考模型)
+                            - **思考模式**: 在 config.toml 中设置 deepseek_enable_thinking = true 启用
                             """
 
             if llm_provider == "modelscope":
@@ -562,6 +563,7 @@ with middle_panel:
             (tr("Pexels"), "pexels"),
             (tr("Pixabay"), "pixabay"),
             (tr("Local file"), "local"),
+            (tr("Local Library"), "local_dir"),
             (tr("TikTok"), "douyin"),
             (tr("Bilibili"), "bilibili"),
             (tr("Xiaohongshu"), "xiaohongshu"),
@@ -588,6 +590,22 @@ with middle_panel:
                 "Upload Local Files",
                 type=local_file_types + [file_type.upper() for file_type in local_file_types],
                 accept_multiple_files=True,
+            )
+
+        if params.video_source == "local_dir":
+            saved_library_dir = config.app.get("local_video_library_dir", "")
+            library_dir = st.text_input(
+                tr("Local Video Library Directory"),
+                value=saved_library_dir,
+                placeholder="/path/to/your/video/library",
+                help=tr("The system will recursively search all videos in this directory and match filenames against search terms"),
+            )
+            if library_dir:
+                config.app["local_video_library_dir"] = library_dir
+            params.local_dir_word_segmentation = st.checkbox(
+                tr("Enable Word Segmentation"),
+                value=params.local_dir_word_segmentation,
+                help=tr("When disabled, each keyword will be independently fuzzy-matched against filenames without word segmentation"),
             )
 
         selected_index = st.selectbox(
@@ -1013,7 +1031,7 @@ if start_button:
         scroll_to_bottom()
         st.stop()
 
-    if params.video_source not in ["pexels", "pixabay", "local"]:
+    if params.video_source not in ["pexels", "pixabay", "local", "local_dir"]:
         st.error(tr("Please Select a Valid Video Source"))
         scroll_to_bottom()
         st.stop()

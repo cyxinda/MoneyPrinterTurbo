@@ -35,9 +35,13 @@ def load_config():
 def save_config():
     with open(config_file, "w", encoding="utf-8") as f:
         _cfg["app"] = app
+        _cfg["whisper"] = whisper
+        _cfg["proxy"] = proxy
         _cfg["azure"] = azure
         _cfg["siliconflow"] = siliconflow
         _cfg["ui"] = ui
+        _cfg["listen_host"] = listen_host
+        _cfg["listen_port"] = listen_port
         f.write(toml.dumps(_cfg))
 
 

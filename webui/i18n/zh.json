@@ -117,6 +117,11 @@
     "Pixabay API Key added successfully": "Pixabay API Key 添加成功",
     "Select Pixabay API Key to delete": "选择要删除的 Pixabay API Key",
     "Delete Selected Pixabay API Key": "删除选定的 Pixabay API Key",
-    "Pixabay API Key deleted successfully": "Pixabay API Key 删除成功"
+    "Local Library": "本地资料库",
+    "Local Video Library Directory": "本地视频资料库目录",
+    "The system will recursively search all videos in this directory and match filenames against search terms": "系统将递归搜索该目录下的所有视频，并根据文件名模糊匹配搜索词",
+    "Pixabay API Key deleted successfully": "Pixabay API Key 删除成功",
+    "Enable Word Segmentation": "启用分词匹配",
+    "When disabled, each keyword will be independently fuzzy-matched against filenames without word segmentation": "关闭后，将不使用分词，直接对每个关键词进行独立的模糊匹配文件名"
   }
 }

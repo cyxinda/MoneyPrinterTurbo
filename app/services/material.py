@@ -1,9 +1,11 @@
 import os
 import random
+import re
 import threading
 from typing import List
 from urllib.parse import urlencode
 
+import jieba
 import requests
 from loguru import logger
 from moviepy.video.io.VideoFileClip import VideoFileClip
@@ -146,6 +148,126 @@ def search_videos_pixabay(
         logger.error(f"search videos failed: {str(e)}")
 
     return []
+
+
+def _calc_filename_score(filename: str, search_term: str, word_segmentation: bool = True) -> int:
+    filename_lower = filename.lower()
+    term_lower = search_term.lower()
+
+    if term_lower in filename_lower:
+        return 100
+
+    if not word_segmentation:
+        keywords = [k.strip() for k in re.split(r"[,，\s]+", term_lower) if k.strip()]
+        if not keywords:
+            return 0
+        if len(keywords) == 1:
+            return 0
+        matches = sum(1 for k in keywords if k in filename_lower)
+        return matches if matches == len(keywords) else 0
+
+    filename_tokens = set(re.findall(r"[a-z0-9]+", filename_lower))
+    term_tokens = re.findall(r"[a-z0-9]+", term_lower)
+
+    cjk_filename = re.findall(r"[\u4e00-\u9fff]+", filename_lower)
+    if cjk_filename:
+        for chunk in cjk_filename:
+            for word in jieba.lcut(chunk):
+                word = word.strip()
+                if word:
+                    filename_tokens.add(word)
+
+    cjk_term = re.findall(r"[\u4e00-\u9fff]+", term_lower)
+    if cjk_term:
+        for chunk in cjk_term:
+            for word in jieba.lcut(chunk):
+                word = word.strip()
+                if word:
+                    term_tokens.append(word)
+
+    if not term_tokens:
+        return 0
+
+    matches = sum(1 for t in term_tokens if t in filename_tokens)
+    threshold = max(1, len(term_tokens) // 2)
+    return matches if matches >= threshold else 0
+
+
+def search_videos_local_dir(
+    search_term: str,
+    minimum_duration: int,
+    video_aspect: VideoAspect = VideoAspect.portrait,
+    word_segmentation: bool = True,
+) -> List[MaterialInfo]:
+    library_dir = config.app.get("local_video_library_dir", "").strip()
+    if not library_dir or not os.path.isdir(library_dir):
+        logger.warning(
+            f"local video library directory not configured or not found: {library_dir}"
+        )
+        return []
+
+    aspect = VideoAspect(video_aspect)
+    video_width, video_height = aspect.to_resolution()
+
+    video_extensions = {".mp4", ".mov", ".avi", ".flv", ".mkv", ".webm"}
+    scored_items = []
+
+    logger.info(f"searching local video library: {library_dir}")
+    logger.info(f"  search_term: \"{search_term}\"")
+    logger.info(f"  filters: min_duration={minimum_duration}s, resolution={video_width}x{video_height}")
+
+    for root, dirs, files in os.walk(library_dir):
+        for file in files:
+            file_lower = file.lower()
+            ext = os.path.splitext(file_lower)[1]
+            if ext not in video_extensions:
+                continue
+
+            score = _calc_filename_score(file, search_term, word_segmentation)
+            if score <= 0:
+                continue
+
+            file_path = os.path.join(root, file)
+
+            try:
+                clip = VideoFileClip(file_path)
+                duration = clip.duration
+                w, h = clip.size
+                clip.close()
+            except Exception as e:
+                logger.warning(f"skip unreadable video: {file_path}, error: {str(e)}")
+                continue
+
+            if duration < minimum_duration:
+                logger.debug(f"skip {file_path}: duration {duration:.1f}s < {minimum_duration}s")
+                continue
+
+            if w < 480 or h < 480:
+                logger.debug(
+                    f"skip {file_path}: resolution {w}x{h} too low, minimum 480x480 required"
+                )
+                continue
+
+            target_ratio = video_width / video_height
+            clip_ratio = w / h
+            if abs(clip_ratio - target_ratio) > 0.05:
+                logger.debug(
+                    f"skip {file_path}: aspect ratio {w}/{h}={clip_ratio:.3f} != target {video_width}/{video_height}={target_ratio:.3f}"
+                )
+                continue
+
+            logger.info(f"matched: {file_path} ({w}x{h}, {duration:.1f}s), score={score}")
+
+            item = MaterialInfo()
+            item.provider = "local_dir"
+            item.url = file_path
+            item.duration = int(duration)
+            scored_items.append((score, item))
+
+    scored_items.sort(key=lambda x: x[0], reverse=True)
+    matched_items = [item for _, item in scored_items]
+    logger.info(f"found {len(matched_items)} videos for \"{search_term}\" in local library")
+    return matched_items
 
 
 def save_video(video_url: str, save_dir: str = "") -> str:
